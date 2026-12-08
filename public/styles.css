@@ -15,8 +15,8 @@
   --navy: #243447;
   --sidebar: #141c26;
   --shadow: 0 12px 30px rgba(48, 36, 18, 0.05);
-  --sans: Outfit, "Segoe UI", sans-serif;
-  --serif: Fraunces, Georgia, serif;
+  --sans: "American Typewriter", AmericanTypewriter, Rockwell, "Courier New", serif;
+  --serif: "American Typewriter", AmericanTypewriter, Rockwell, "Courier New", serif;
 }
 
 * { box-sizing: border-box; }
@@ -32,7 +32,7 @@ body {
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--spruce-ink); }
-h1, h2, h3 { font-family: var(--serif); font-weight: 560; letter-spacing: -0.03em; }
+h1, h2, h3 { font-family: var(--serif); font-weight: 700; letter-spacing: 0; }
 h1 { font-size: 40px; line-height: 1.05; margin: 0; }
 h2 { font-size: 26px; margin: 0 0 8px; }
 h3 { font-size: 18px; margin: 0; }
@@ -182,8 +182,8 @@ main { height: 100%; overflow: auto; }
   display: block;
   margin-top: 6px;
   font-size: 28px;
-  font-weight: 560;
-  letter-spacing: -0.03em;
+  font-weight: 700;
+  letter-spacing: 0;
   font-variant-numeric: tabular-nums;
 }
 .stat em, .kpi .meta { font-style: normal; color: var(--muted); font-size: 13px; }
