@@ -1,3 +1,25 @@
+@font-face {
+  font-family: Compagnon;
+  src: url("fonts/Compagnon-Roman.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: Compagnon;
+  src: url("fonts/Compagnon-Bold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: Compagnon;
+  src: url("fonts/Compagnon-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --bg: #e7e0d2;
   --paper: #f6f1e7;
@@ -15,8 +37,8 @@
   --navy: #243447;
   --sidebar: #141c26;
   --shadow: 0 12px 30px rgba(48, 36, 18, 0.05);
-  --sans: "American Typewriter", AmericanTypewriter, Rockwell, "Courier New", serif;
-  --serif: "American Typewriter", AmericanTypewriter, Rockwell, "Courier New", serif;
+  --sans: "American Typewriter", AmericanTypewriter, Compagnon, Rockwell, "Courier New", serif;
+  --serif: "American Typewriter", AmericanTypewriter, Compagnon, Rockwell, "Courier New", serif;
 }
 
 * { box-sizing: border-box; }
