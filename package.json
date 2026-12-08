@@ -1,0 +1,10 @@
+{
+  "name": "lune-books",
+  "private": true,
+  "description": "A local organizer for the Lune Books dashboard.",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node server.js --check",
+    "export": "node server.js --export"
+  }
+}
