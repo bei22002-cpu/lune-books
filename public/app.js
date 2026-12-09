@@ -1,4 +1,4 @@
-const VIEWS = ["today", "results", "statements", "pucks", "close", "journal", "team"];
+const VIEWS = ["today", "results", "statements", "proforma", "pucks", "close", "journal", "team"];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAY_LONG = {
   Sun: "Sunday",
@@ -27,6 +27,7 @@ const state = {
   journalPeriod: "latest",
   journalBadOnly: false,
   journalLimit: 150,
+  forecast: storedForecast(),
 };
 
 let DATA = null;
@@ -202,6 +203,7 @@ function icon(name) {
     today: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>',
     results: '<path d="M4 19V10M10 19V5M16 19v-7M22 19H2"/>',
     statements: '<path d="M6 3h9l5 5v13H6z"/><path d="M15 3v5h5M8 13h8M8 17h6"/>',
+    proforma: '<path d="M4 16l5-5 3 3 8-8"/><path d="M14 6h6v6"/>',
     pucks: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/>',
     close: '<path d="M5 12.5 9.2 17 19 7"/>',
     journal: '<path d="M8 4h11v16H8z"/><path d="M8 4H6a1 1 0 0 0-1 1v14"/><path d="M10 8h6M10 12h6M10 16h4"/>',
@@ -215,6 +217,7 @@ function shell() {
     ["today", "Today"],
     ["results", "Results"],
     ["statements", "Statements"],
+    ["proforma", "Pro forma"],
     ["pucks", "Pucks"],
     ["close", "Close"],
     ["journal", "Journal"],
@@ -258,6 +261,7 @@ function shell() {
 function viewHtml() {
   if (state.view === "results") return renderResults();
   if (state.view === "statements") return renderStatements();
+  if (state.view === "proforma") return renderProforma();
   if (state.view === "pucks") return renderPucks();
   if (state.view === "close") return renderClose();
   if (state.view === "journal") return renderJournal();
@@ -1049,6 +1053,498 @@ function renderTeam() {
     </section>`;
 }
 
+function storedForecast() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("lune-forecast") || "null");
+    if (!saved || typeof saved !== "object") return { scenario: "steady", endWeek: 14 };
+    return saved;
+  } catch (error) {
+    return { scenario: "steady", endWeek: 14 };
+  }
+}
+
+function persistForecast() {
+  localStorage.setItem("lune-forecast", JSON.stringify(state.forecast));
+}
+
+function cents(value) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function finite(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function incomeSum(pattern) {
+  return DATA.weeks.reduce((sum, week) => sum + (lineAt(DATA.income, pattern, week) || 0), 0);
+}
+
+function forecastRates() {
+  const revenue = incomeSum(/^total revenue$/i);
+  const other =
+    incomeSum(/^r&d/i) +
+    incomeSum(/^supplies expense$/i) +
+    incomeSum(/^shipping expense$/i) +
+    incomeSum(/^other expense$/i);
+  const puck = DATA.cost.rows.find((row) => /total cost per puck/i.test(row.label));
+  return {
+    cogsRate: incomeSum(/^total cost of goods sold$/i) / revenue,
+    feeRate: incomeSum(/^merchant fees$/i) / revenue,
+    other: other / DATA.weeks.length,
+    rent: 35,
+    interest: 25,
+    taxRate: 0.3,
+    ipad: 40,
+    materialRate: incomeSum(/^cogs - material$/i) / revenue,
+    unitCost: puck ? puck.value : 1.71,
+  };
+}
+
+function forecastPresets() {
+  const rows = DATA.weeks.map((week) => ({
+    revenue: lineAt(DATA.income, /^total revenue$/i, week) || 0,
+    labor: lineAt(DATA.income, /^sales - salaries/i, week) || 0,
+    marketing: lineAt(DATA.income, /^marketing expense$/i, week) || 0,
+  }));
+  const avg = (list, key) => list.reduce((sum, row) => sum + row[key], 0) / list.length;
+  const quiet = rows.filter((row) => row.revenue < 700);
+  const strong = [...rows].sort((a, b) => b.revenue - a.revenue).slice(0, 4);
+  const usualMarketing = avg(rows.filter((row) => row.marketing < 100), "marketing");
+  return {
+    soft: {
+      detail: "Revenue and labor are the average of the five quieter weeks, the ones under $700.",
+      revenue: avg(quiet, "revenue"),
+      labor: avg(quiet, "labor"),
+      marketing: avg(quiet, "marketing"),
+    },
+    steady: {
+      detail: "Revenue is the average of all nine weeks. Labor skips week 9, which is blank on the sheet. Marketing skips the week 4 campaign.",
+      revenue: avg(rows, "revenue"),
+      labor: avg(rows.filter((row) => row.labor > 0), "labor"),
+      marketing: usualMarketing,
+    },
+    strong: {
+      detail: "Revenue and labor are the average of the four best weeks. Marketing stays at the ordinary run rate, without another week 4 campaign.",
+      revenue: avg(strong, "revenue"),
+      labor: avg(strong, "labor"),
+      marketing: usualMarketing,
+    },
+  };
+}
+
+function forecastAssumptions() {
+  const presets = forecastPresets();
+  const rates = forecastRates();
+  const name = presets[state.forecast.scenario] ? state.forecast.scenario : "steady";
+  const chosen = presets[name];
+  const custom = state.forecast.scenario === "custom";
+  const start = DATA.latestWeek + 1;
+  let endWeek = Number(state.forecast.endWeek) || start + 4;
+  if (endWeek < start) endWeek = start + 4;
+  if (endWeek > start + 15) endWeek = start + 15;
+  return {
+    scenario: custom ? "custom" : name,
+    detail: custom ? "These are the numbers you typed. Pick Soft, Steady, or Strong to go back to the books." : chosen.detail,
+    start,
+    endWeek,
+    revenue: finite(custom ? state.forecast.revenue : chosen.revenue, chosen.revenue),
+    labor: finite(custom ? state.forecast.labor : chosen.labor, chosen.labor),
+    marketing: finite(custom ? state.forecast.marketing : chosen.marketing, chosen.marketing),
+    cogsRate: finite(custom ? state.forecast.cogsRate : rates.cogsRate, rates.cogsRate),
+    feeRate: finite(custom ? state.forecast.feeRate : rates.feeRate, rates.feeRate),
+    other: finite(custom ? state.forecast.other : rates.other, rates.other),
+    rent: rates.rent,
+    interest: rates.interest,
+    taxRate: rates.taxRate,
+    ipad: rates.ipad,
+    materialRate: rates.materialRate,
+    unitCost: rates.unitCost,
+  };
+}
+
+function forecastWeek(week, assumptions) {
+  const revenue = cents(assumptions.revenue);
+  const cogs = cents(revenue * assumptions.cogsRate);
+  const gross = cents(revenue - cogs);
+  const labor = cents(assumptions.labor);
+  const marketing = cents(assumptions.marketing);
+  const rent = cents(assumptions.rent);
+  const other = cents(assumptions.other);
+  const fees = cents(revenue * assumptions.feeRate);
+  const ipad = week % 4 === 1 ? cents(assumptions.ipad) : 0;
+  const team = 0;
+  const depreciation = 0;
+  const opex = cents(labor + marketing + rent + other + fees + ipad + team + depreciation);
+  const operating = cents(gross - opex);
+  const interest = cents(assumptions.interest);
+  const otherIncome = 0;
+  const pretax = cents(operating - interest + otherIncome);
+  const tax = cents(pretax * assumptions.taxRate);
+  const net = cents(pretax - tax);
+  return {
+    week,
+    revenue,
+    cogs,
+    gross,
+    labor,
+    marketing,
+    rent,
+    other,
+    fees,
+    ipad,
+    team,
+    depreciation,
+    opex,
+    operating,
+    interest,
+    otherIncome,
+    pretax,
+    tax,
+    net,
+  };
+}
+
+function sumForecast(rows) {
+  const total = { week: "total" };
+  for (const key of [
+    "revenue",
+    "cogs",
+    "gross",
+    "labor",
+    "marketing",
+    "rent",
+    "other",
+    "fees",
+    "ipad",
+    "team",
+    "depreciation",
+    "opex",
+    "operating",
+    "interest",
+    "otherIncome",
+    "pretax",
+    "tax",
+    "net",
+  ]) {
+    total[key] = cents(rows.reduce((sum, row) => sum + row[key], 0));
+  }
+  return total;
+}
+
+function actualResults() {
+  const revenue = incomeSum(/^total revenue$/i);
+  const cogs = incomeSum(/^total cost of goods sold$/i);
+  const gross = incomeSum(/^gross profit/i);
+  const labor = incomeSum(/^sales - salaries/i);
+  const marketing = incomeSum(/^marketing expense$/i);
+  const rent = incomeSum(/^byu-i rent/i);
+  const other =
+    incomeSum(/^r&d/i) +
+    incomeSum(/^supplies expense$/i) +
+    incomeSum(/^shipping expense$/i) +
+    incomeSum(/^other expense$/i) +
+    incomeSum(/^fines$/i) +
+    incomeSum(/^other rent/i);
+  const fees = incomeSum(/^merchant fees$/i);
+  const ipad = incomeSum(/i-?pad rent/i);
+  const team = incomeSum(/^team building/i);
+  const depreciation = incomeSum(/^depreciation expense$/i);
+  const opex = incomeSum(/^total operating expenses$/i);
+  const operating = incomeSum(/^income from operations$/i);
+  const interest = cents(-incomeSum(/^interest expense$/i));
+  const otherIncome = cents(incomeSum(/^gain or \(loss\) on sale/i) + incomeSum(/^gain or \(loss\) on hr/i));
+  const pretax = incomeSum(/^income before tax$/i);
+  const tax = cents(-incomeSum(/^income tax expense$/i));
+  const net = incomeSum(/^net income$/i);
+  return {
+    revenue,
+    cogs,
+    gross,
+    labor,
+    marketing,
+    rent,
+    other,
+    fees,
+    ipad,
+    team,
+    depreciation,
+    opex,
+    operating,
+    interest,
+    otherIncome,
+    pretax,
+    tax,
+    net,
+  };
+}
+
+function addResults(left, right) {
+  const total = {};
+  for (const key of Object.keys(left)) total[key] = cents(left[key] + right[key]);
+  return total;
+}
+
+function openingBooks() {
+  const week = DATA.latestWeek;
+  const at = (pattern) => lineAt(DATA.balance, pattern, week) || 0;
+  return {
+    cash: at(/^cash$/i),
+    inventory: at(/^inventory$/i),
+    other: cents(at(/^other assets$/i) + at(/^assets in transit$/i) + at(/^consumable supplies/i) + at(/^website domain$/i)),
+    equipment: cents(at(/^equipment$/i) + at(/^accum/i)),
+    tax: at(/^income tax payable/i),
+    wages: at(/^wages payable/i),
+    unearned: at(/^unearned revenue/i),
+    loan: at(/^loan payable/i),
+    equity: at(/^total owners/i),
+  };
+}
+
+function rollForward(rows, opening) {
+  let cash = opening.cash;
+  const flow = rows.map((row) => {
+    const begin = cents(cash);
+    const change = cents(row.net + row.tax + row.depreciation);
+    cash = cents(begin + change);
+    return { week: row.week, begin, net: row.net, tax: row.tax, change, end: cash };
+  });
+  const forecast = sumForecast(rows);
+  const ending = {
+    cash,
+    inventory: opening.inventory,
+    other: opening.other,
+    equipment: opening.equipment,
+    tax: cents(opening.tax + forecast.tax),
+    wages: opening.wages,
+    unearned: opening.unearned,
+    loan: opening.loan,
+    equity: cents(opening.equity + forecast.net),
+  };
+  return { flow, ending };
+}
+
+function sideTotal(book) {
+  return cents(book.cash + book.inventory + book.other + book.equipment);
+}
+
+function claimTotal(book) {
+  return cents(book.tax + book.wages + book.unearned + book.loan + book.equity);
+}
+
+function renderProforma() {
+  const assumptions = forecastAssumptions();
+  const rows = [];
+  for (let week = assumptions.start; week <= assumptions.endWeek; week += 1) rows.push(forecastWeek(week, assumptions));
+  const forecast = sumForecast(rows);
+  const actual = actualResults();
+  const company = addResults(actual, forecast);
+  const opening = openingBooks();
+  const rolled = rollForward(rows, opening);
+  const ending = rolled.ending;
+  const assets = sideTotal(ending);
+  const claims = claimTotal(ending);
+  const balanced = Math.abs(assets - claims) < 0.02;
+  const typical = rows.find((row) => row.ipad === 0) || rows[0];
+  const ipadWeek = rows.find((row) => row.ipad > 0);
+  const price = assumptions.materialRate ? assumptions.unitCost / assumptions.materialRate : null;
+  const pucks = price ? assumptions.revenue / price : null;
+  const weeksLabel = `Week ${assumptions.start}–${assumptions.endWeek}`;
+  const maxRevenue = Math.max(assumptions.revenue, ...DATA.weekly.map((row) => row.revenue || 0), 1);
+  const field = (key, label, value, step) => `
+    <label>${label}
+      <input id="forecast-${key}" data-forecast="${key}" type="number" min="0" step="${step}" value="${value}">
+    </label>`;
+  const endChoices = [];
+  for (let week = assumptions.start; week <= assumptions.start + 15; week += 1) endChoices.push(week);
+  const flowRows = [
+    ["Revenue", "revenue"],
+    ["Cost of goods sold", "cogs"],
+    ["Gross profit", "gross", "total"],
+    ["Sales labor", "labor"],
+    ["Marketing", "marketing"],
+    ["Booth rent", "rent"],
+    ["Shipping, supplies, and other", "other"],
+    ["Merchant fees", "fees"],
+    ["iPad rent", "ipad"],
+    ["Team building", "team"],
+    ["Depreciation", "depreciation"],
+    ["Operating expenses", "opex", "total"],
+    ["Operating income", "operating", "total"],
+    ["Interest", "interest"],
+    ["Other income", "otherIncome"],
+    ["Income before tax", "pretax", "total"],
+    ["Income tax", "tax"],
+    ["Net income", "net", "total"],
+  ];
+  const margin = (row) => (row.revenue ? row.gross / row.revenue : null);
+  const operatingMargin = (row) => (row.revenue ? row.operating / row.revenue : null);
+  const cells = (pick) =>
+    rows.map((row) => `<td class="${pick(row) < 0 ? "neg" : ""}">${money(pick(row))}</td>`).join("") +
+    `<td class="on ${pick(forecast) < 0 ? "neg" : ""}">${money(pick(forecast))}</td>` +
+    `<td class="${pick(actual) < 0 ? "neg" : ""}">${money(pick(actual))}</td>` +
+    `<td class="${pick(company) < 0 ? "neg" : ""}">${money(pick(company))}</td>`;
+  return `
+    <div class="row-head">
+      <div>
+        <h1>Pro forma</h1>
+        <p class="lede">${weeksLabel} carried forward from weeks 1–${DATA.latestWeek}. ${esc(assumptions.detail)}</p>
+      </div>
+      <div class="seg">
+        <button type="button" data-scenario="soft" class="${assumptions.scenario === "soft" ? "on" : ""}">Soft</button>
+        <button type="button" data-scenario="steady" class="${assumptions.scenario === "steady" ? "on" : ""}">Steady</button>
+        <button type="button" data-scenario="strong" class="${assumptions.scenario === "strong" ? "on" : ""}">Strong</button>
+        ${assumptions.scenario === "custom" ? `<button type="button" class="on">Custom</button>` : ""}
+      </div>
+    </div>
+    <div class="assumptions">
+      ${field("revenue", "Revenue each week", cents(assumptions.revenue).toFixed(2), "1")}
+      ${field("cogs", "COGS, percent of revenue", (assumptions.cogsRate * 100).toFixed(1), "0.1")}
+      ${field("labor", "Sales labor each week", cents(assumptions.labor).toFixed(2), "1")}
+      ${field("marketing", "Marketing each week", cents(assumptions.marketing).toFixed(2), "1")}
+      ${field("other", "Shipping, supplies, and other", cents(assumptions.other).toFixed(2), "1")}
+      ${field("fees", "Merchant fees, percent", (assumptions.feeRate * 100).toFixed(1), "0.1")}
+      <label>Last week
+        <select id="forecast-end" data-forecast="endWeek">
+          ${endChoices.map((week) => `<option value="${week}" ${week === assumptions.endWeek ? "selected" : ""}>Week ${week}</option>`).join("")}
+        </select>
+      </label>
+      <label>Pucks that revenue implies
+        <strong>${pucks == null ? "—" : pucks.toFixed(0)} a week</strong>
+      </label>
+    </div>
+    <div class="stats">
+      <article class="stat"><span>A typical week</span><strong class="${typical.net < 0 ? "neg" : ""}">${money(typical.net)}</strong><em class="flat">${ipadWeek ? `Week ${ipadWeek.week} nets ${money(ipadWeek.net)} after $40 of iPad rent` : "No iPad rent in this range"}</em></article>
+      <article class="stat"><span>Forecast net income</span><strong class="${forecast.net < 0 ? "neg" : ""}">${money(forecast.net)}</strong><em class="flat">${weeksLabel}</em></article>
+      <article class="stat"><span>Net income through week ${assumptions.endWeek}</span><strong class="${company.net < 0 ? "neg" : ""}">${money(company.net)}</strong><em class="flat">Weeks 1–${DATA.latestWeek} plus the forecast</em></article>
+      <article class="stat"><span>Cash at week ${assumptions.endWeek}</span><strong>${money(ending.cash)}</strong><em class="flat">${money(cents(ending.cash - ending.tax))} if the tax payable is paid</em></article>
+    </div>
+    <section class="card chart-card">
+      <h3>Revenue, then the forecast</h3>
+      <div class="chart">
+        ${DATA.weekly
+          .map((row) => {
+            const height = Math.max(4, (Math.abs(row.revenue || 0) / maxRevenue) * 100);
+            return `<button type="button" title="Week ${row.week}: ${money(row.revenue)}"><span class="bar" style="height:${height}%"></span><small>${row.week}</small></button>`;
+          })
+          .join("")}
+        ${rows
+          .map((row) => {
+            const height = Math.max(4, (Math.abs(row.revenue) / maxRevenue) * 100);
+            return `<button type="button" class="forward" title="Week ${row.week} forecast: ${money(row.revenue)}"><span class="bar" style="height:${height}%"></span><small>${row.week}</small></button>`;
+          })
+          .join("")}
+      </div>
+    </section>
+    <section class="card" style="margin-top: 12px">
+      <h2>Income statement</h2>
+      <p class="sub">Expenses are shown as positive amounts. The gold weeks are the forecast. Weeks 1–${DATA.latestWeek} are the books.</p>
+      <div class="sheet">
+        <table>
+          <thead>
+            <tr>
+              <th>Line</th>
+              ${rows.map((row) => `<th>Wk ${row.week}</th>`).join("")}
+              <th class="on">Forecast</th>
+              <th>Weeks 1–${DATA.latestWeek}</th>
+              <th>Through ${assumptions.endWeek}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${flowRows
+              .map(([label, key, kind]) => {
+                return `<tr class="${kind || ""}"><td>${label}</td>${cells((row) => row[key])}</tr>`;
+              })
+              .join("")}
+            <tr>
+              <td>Gross margin</td>
+              ${rows.map((row) => `<td>${pct(margin(row))}</td>`).join("")}
+              <td class="on">${pct(margin(forecast))}</td>
+              <td>${pct(margin(actual))}</td>
+              <td>${pct(margin(company))}</td>
+            </tr>
+            <tr>
+              <td>Operating margin</td>
+              ${rows.map((row) => `<td class="${operatingMargin(row) < 0 ? "neg" : ""}">${pct(operatingMargin(row))}</td>`).join("")}
+              <td class="on">${pct(operatingMargin(forecast))}</td>
+              <td class="${operatingMargin(actual) < 0 ? "neg" : ""}">${pct(operatingMargin(actual))}</td>
+              <td>${pct(operatingMargin(company))}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <div class="split" style="margin-top: 12px">
+      <section class="card">
+        <h2>Cash</h2>
+        <p class="sub">Starts from balance-sheet cash of ${money(opening.cash)}. Tax is accrued and not paid. Inventory is replaced as it sells, and no new equipment is bought.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Week</th><th>Begin</th><th>Net income</th><th>Tax not paid</th><th>Change</th><th>End</th></tr></thead>
+            <tbody>
+              ${rolled.flow
+                .map(
+                  (row) => `<tr>
+                    <td>${row.week}</td>
+                    <td>${money(row.begin)}</td>
+                    <td class="${row.net < 0 ? "neg" : ""}">${money(row.net)}</td>
+                    <td>${money(row.tax)}</td>
+                    <td class="${row.change < 0 ? "neg" : ""}">${signedMoney(row.change)}</td>
+                    <td>${money(row.end)}</td>
+                  </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section class="card">
+        <h2>Balance sheet</h2>
+        <p class="sub">${balanced ? "Both columns balance." : `The forecast is off by ${money(cents(assets - claims))}.`}</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Line</th><th>Week ${DATA.latestWeek}</th><th>Week ${assumptions.endWeek}</th></tr></thead>
+            <tbody>
+              ${[
+                ["Cash", opening.cash, ending.cash],
+                ["Inventory", opening.inventory, ending.inventory],
+                ["Other current assets", opening.other, ending.other],
+                ["Equipment, net", opening.equipment, ending.equipment, "total"],
+                ["Total assets", sideTotal(opening), assets, "total"],
+                ["Income tax payable", opening.tax, ending.tax],
+                ["Wages payable", opening.wages, ending.wages],
+                ["Unearned revenue", opening.unearned, ending.unearned],
+                ["Loan payable", opening.loan, ending.loan],
+                ["Owners' equity", opening.equity, ending.equity],
+                ["Liabilities and equity", claimTotal(opening), claims, "total"],
+              ]
+                .map(
+                  ([label, before, after, kind]) => `<tr class="${kind || ""}">
+                    <td>${label}</td>
+                    <td class="${before < 0 ? "neg" : ""}">${money(before)}</td>
+                    <td class="${after < 0 ? "neg" : ""}">${money(after)}</td>
+                  </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+    <section class="card" style="margin-top: 12px">
+      <h2>What this assumes</h2>
+      <ul class="eq">
+        <li>A week of revenue is about ${pucks == null ? "—" : pucks.toFixed(0)} pucks at ${price == null ? "—" : money(price)}, from ${money(assumptions.unitCost)} of material cost and the material share of the nine weeks.</li>
+        <li>Cost of goods is ${(assumptions.cogsRate * 100).toFixed(1)}% of revenue, merchant fees are ${(assumptions.feeRate * 100).toFixed(1)}%, and booth rent is ${money(assumptions.rent)}. Those match the nine weeks on the books.</li>
+        <li>The $2,500 loan stays outstanding. Interest is ${money(assumptions.interest)} a week.</li>
+        <li>Equipment is fully depreciated, so the forecast has no depreciation and buys no more equipment.</li>
+        <li>Income tax is 30% of pretax, the rate booked whenever the sheet recorded tax. It is accrued, not paid. Week 9's tax is still blank on the books and is not rewritten here.</li>
+        <li>iPad rent of $40 falls in weeks 1, 5, 9, and 13. Team building and the week 4 marketing campaign are in the history and are not repeated.</li>
+        <li>Cash uses the balance sheet. The cash-flow statement is ${money(Math.abs(DATA.cashTie[DATA.latestWeek].gap))} away from it, and that gap is left out of this forecast.</li>
+      </ul>
+    </section>`;
+}
+
 function render({ keepScroll = false } = {}) {
   const main = document.querySelector("main");
   const scroll = keepScroll && main ? main.scrollTop : 0;
@@ -1143,6 +1639,13 @@ async function reload() {
 }
 
 document.addEventListener("click", (event) => {
+  const scenarioButton = event.target.closest("[data-scenario]");
+  if (scenarioButton) {
+    state.forecast = { scenario: scenarioButton.dataset.scenario, endWeek: state.forecast.endWeek || 14 };
+    persistForecast();
+    render({ keepScroll: true });
+    return;
+  }
   const viewButton = event.target.closest("[data-view]");
   if (viewButton) {
     go(viewButton.dataset.view);
@@ -1192,6 +1695,33 @@ document.addEventListener("change", (event) => {
     state.journalLimit = 150;
     render({ keepScroll: true });
   }
+  const forecastField = event.target.dataset.forecast;
+  if (!forecastField) return;
+  const value = Number(event.target.value);
+  if (!Number.isFinite(value)) return;
+  if (forecastField === "endWeek") {
+    state.forecast.endWeek = value;
+    persistForecast();
+    render({ keepScroll: true });
+    return;
+  }
+  const current = forecastAssumptions();
+  const next = {
+    scenario: "custom",
+    endWeek: current.endWeek,
+    revenue: current.revenue,
+    labor: current.labor,
+    marketing: current.marketing,
+    cogsRate: current.cogsRate,
+    feeRate: current.feeRate,
+    other: current.other,
+  };
+  if (forecastField === "cogs") next.cogsRate = value / 100;
+  else if (forecastField === "fees") next.feeRate = value / 100;
+  else next[forecastField] = value;
+  state.forecast = next;
+  persistForecast();
+  render({ keepScroll: true });
 });
 
 document.addEventListener("input", (event) => {
